@@ -27,5 +27,11 @@
    },
    "permissions": [ "contextMenus", "tabs", "storage", "scripting" ],
    "host_permissions": [ "http://*/*", "https://*/*" ],
+   "web_accessible_resources": [
+      {
+         "resources": [ "img/addressicon/*.png" ],
+         "matches": [ "<all_urls>" ]
+      }
+   ],
    "version": "0.46.56.11"
 }

@@ -431,11 +431,12 @@ async function magician(enable, tabId) { // Made async
             // chrome.action.setIcon({path: "img/icon16.png", tabId: tabId}); 
         } else {
             let iconPath = "img/addressicon/"+dpicon+(enable == 'true' ? ".png" : "-disabled.png");
-            console.log("[magician] Attempting to set icon path:", iconPath);
+            let absoluteIconPath = chrome.runtime.getURL(iconPath);
+            console.log("[magician] Attempting to set icon path:", absoluteIconPath);
             try {
-                chrome.action.setIcon({path: iconPath, tabId: tabId});
+                chrome.action.setIcon({path: {16: absoluteIconPath, 24: absoluteIconPath, 32: absoluteIconPath}, tabId: tabId});
             } catch (e) {
-                console.error("[magician] Error in setIcon:", e, "Path:", iconPath, "Tab ID:", tabId);
+                console.error("[magician] Error in setIcon:", e, "Path:", absoluteIconPath, "Tab ID:", tabId);
             }
         }
         // Set title regardless of icon success, if dptitle is valid
@@ -491,13 +492,15 @@ async function setDPIcon() { // Made async
 		windows.map(function(window) {
 			window.tabs.map(function(tab) {
                 if (!tab.id) return; // Defensive check
-				if (cloakedTabs.indexOf(tab.windowId+"|"+tab.id) != -1) chrome.action.setIcon({path: "img/addressicon/"+dpicon+".png", tabId: tab.id});
-				else chrome.action.setIcon({path: "img/addressicon/"+dpicon+"-disabled.png", tabId: tab.id});
-				chrome.action.setTitle({title: dptitle, tabId: tab.id});
 				if (settings.showIcon == 'true') {
                     if (typeof dpicon === 'string' && dpicon) { // Guard for dpicon
-                        if (cloakedTabs.indexOf(tab.windowId+"|"+tab.id) != -1) chrome.action.setIcon({path: "img/addressicon/"+dpicon+".png", tabId: tab.id});
-                        else chrome.action.setIcon({path: "img/addressicon/"+dpicon+"-disabled.png", tabId: tab.id});
+                        let enabledIconPath = chrome.runtime.getURL("img/addressicon/"+dpicon+".png");
+                        let disabledIconPath = chrome.runtime.getURL("img/addressicon/"+dpicon+"-disabled.png");
+                        if (cloakedTabs.indexOf(tab.windowId+"|"+tab.id) != -1) {
+                            chrome.action.setIcon({path: {16: enabledIconPath, 24: enabledIconPath, 32: enabledIconPath}, tabId: tab.id});
+                        } else {
+                            chrome.action.setIcon({path: {16: disabledIconPath, 24: disabledIconPath, 32: disabledIconPath}, tabId: tab.id});
+                        }
                     } else {
                         console.warn("[setDPIcon loop] dpicon not valid, skipping setIcon. Value:", dpicon);
                     }
@@ -535,8 +538,13 @@ chrome.tabs.onUpdated.addListener(async function(tabid, changeinfo, tab) { // Ma
 
 		if (currentShowIcon == "true") {
             if (typeof dpicon === 'string' && dpicon) { // Guard for dpicon
-                if (current_enable_status == "true") chrome.action.setIcon({path: "img/addressicon/"+dpicon+".png", tabId: tabid});
-                else chrome.action.setIcon({path: "img/addressicon/"+dpicon+"-disabled.png", tabId: tabid});
+                let enabledIconPath = chrome.runtime.getURL("img/addressicon/"+dpicon+".png");
+                let disabledIconPath = chrome.runtime.getURL("img/addressicon/"+dpicon+"-disabled.png");
+                if (current_enable_status == "true") {
+                    chrome.action.setIcon({path: {16: enabledIconPath, 24: enabledIconPath, 32: enabledIconPath}, tabId: tabid});
+                } else {
+                    chrome.action.setIcon({path: {16: disabledIconPath, 24: disabledIconPath, 32: disabledIconPath}, tabId: tabid});
+                }
             } else {
                  console.warn("[onUpdated] dpicon not valid, skipping setIcon. Value:", dpicon);
             }
@@ -775,10 +783,10 @@ async function loadTabLists() {
 
 // ----- Initialization function
 async function initializeExtension() {
-    await loadTabLists();      // Load persisted tab states first
-    await setDefaultOptions(); 
+    await setDefaultOptions(); // Set defaults first to ensure iconType and iconTitle exist
+    await setDPIcon();         // Initialize dpicon and dptitle early
+    await loadTabLists();      // Load persisted tab states
     await initLists();         
-    await setDPIcon();         
     // dpContext() is now primarily handled in chrome.runtime.onInstalled.
     const storeSettings = await chrome.storage.local.get(["version", "showUpdateNotifications"]); // Renamed to storeSettings
     const manifestVersion = chrome.runtime.getManifest().version;
