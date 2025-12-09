@@ -3,16 +3,41 @@
 // Supporting functions by AdThwart - T. Joseph
 
 //'use strict'; - enable after testing
-var version = (function () {
-	var xhr = new XMLHttpRequest();
-	xhr.open('GET', chrome.extension.getURL('manifest.json'), false);
-	xhr.send(null);
-	return JSON.parse(xhr.responseText).version;
-}());
+
+// Storage wrapper for Manifest V3 compatibility
+var localStorage = {};
+
+// Initialize storage from chrome.storage.local
+async function initStorage() {
+	const data = await chrome.storage.local.get(null);
+	Object.assign(localStorage, data);
+	return data;
+}
+
+// Sync localStorage changes to chrome.storage.local
+function syncStorage(key, value) {
+	localStorage[key] = value;
+	chrome.storage.local.set({ [key]: value });
+}
+
+// Override localStorage operations
+const localStorageHandler = {
+	get(target, prop) {
+		return target[prop];
+	},
+	set(target, prop, value) {
+		target[prop] = value;
+		chrome.storage.local.set({ [prop]: value });
+		return true;
+	}
+};
+
+var version = chrome.runtime.getManifest().version;
 var cloakedTabs = [];
 var uncloakedTabs = [];
 var contextLoaded = false;
-var dpicon, dptitle;
+var dpicon = "coffee"; // Default icon
+var dptitle = "Decreased Productivity"; // Default title
 var blackList, whiteList;
 
 // ----- Supporting Functions
@@ -103,8 +128,8 @@ function domainHandler(domain,action) {
 			break;
 	}
 	
-	localStorage['blackList'] = JSON.stringify(tempBlacklist);
-	localStorage['whiteList'] = JSON.stringify(tempWhitelist);
+	syncStorage('blackList', JSON.stringify(tempBlacklist));
+	syncStorage('whiteList', JSON.stringify(tempWhitelist));
 	blackList = tempBlacklist.sort();
 	whiteList = tempWhitelist.sort();
 	return false;
@@ -114,7 +139,9 @@ function optionExists(opt) {
 	return (typeof localStorage[opt] != "undefined");
 }
 function defaultOptionValue(opt, val) {
-	if (!optionExists(opt)) localStorage[opt] = val;
+	if (!optionExists(opt)) {
+		syncStorage(opt, val);
+	}
 }
 function setDefaultOptions() {
 	defaultOptionValue("version", version);
@@ -151,46 +178,62 @@ function setDefaultOptions() {
 	defaultOptionValue("s_text", "000000");
 	defaultOptionValue("customcss", "");
 	// fix hotkey shortcut if in old format (if using + as separator instead of space)
-	if (localStorage["hotkey"].indexOf('+') != -1) {
-		localStorage["hotkey"] = localStorage["hotkey"].replace(/\+$/, "APLUSA").replace(/\+/g, " ").replace(/APLUSA/, "+");
+	if (localStorage["hotkey"] && localStorage["hotkey"].indexOf('+') != -1) {
+		syncStorage("hotkey", localStorage["hotkey"].replace(/\+$/, "APLUSA").replace(/\+/g, " ").replace(/APLUSA/, "+"));
 	}
 	// delete old option if exists
-	if (optionExists("globalEnable"))
+	if (optionExists("globalEnable")) {
 		delete localStorage["globalEnable"];
-	// delete old option if exists
-	if (optionExists("style"))
-		delete localStorage["style"];
-	// set SFW Level to SFW (for new change in v0.46.3)
-	if (localStorage["sfwmode"] == "true")
-		localStorage["sfwmode"] = "SFW";
-	if (!optionExists("blackList")) localStorage['blackList'] = JSON.stringify([]);
-	if (!optionExists("whiteList")) localStorage['whiteList'] = JSON.stringify([]);
-}
-// Context Menu
-chrome.contextMenus.create({"title": chrome.i18n.getMessage("whitelistdomain"), "contexts": ['browser_action','page_action'], "onclick": function(info, tab){
-	if (tab.url.substring(0, 4) != 'http') return;
-	domainHandler(extractDomainFromURL(tab.url), 0);
-	if (localStorage["enable"] == "true") magician('false', tab.id);
-}});
-chrome.contextMenus.create({"title": chrome.i18n.getMessage("blacklistdomain"), "contexts": ['browser_action','page_action'], "onclick": function(info, tab){
-	if (tab.url.substring(0, 4) != 'http') return;
-	domainHandler(extractDomainFromURL(tab.url), 1);
-	if (localStorage["enable"] == "true") magician('true', tab.id);
-}});
-chrome.contextMenus.create({"title": chrome.i18n.getMessage("removelist"), "contexts": ['browser_action','page_action'], "onclick": function(info, tab){
-	if (tab.url.substring(0, 4) != 'http') return;
-	domainHandler(extractDomainFromURL(tab.url), 2);
-	if (localStorage["enable"] == "true")  {
-		var flag = 'false';
-		if (localStorage['newPages'] == 'Cloak' || localStorage['global'] == 'true') flag = 'true';
-		magician(flag, tab.id);
+		chrome.storage.local.remove("globalEnable");
 	}
-}});
+	// delete old option if exists
+	if (optionExists("style")) {
+		delete localStorage["style"];
+		chrome.storage.local.remove("style");
+	}
+	// set SFW Level to SFW (for new change in v0.46.3)
+	if (localStorage["sfwmode"] == "true") {
+		syncStorage("sfwmode", "SFW");
+	}
+	if (!optionExists("blackList")) syncStorage('blackList', JSON.stringify([]));
+	if (!optionExists("whiteList")) syncStorage('whiteList', JSON.stringify([]));
+}
+
+// Setup context menus
+function setupContextMenus() {
+	// Remove existing menus first to avoid duplicates
+	chrome.contextMenus.removeAll(() => {
+		chrome.contextMenus.create({"title": chrome.i18n.getMessage("whitelistdomain"), "contexts": ['action'], "id": "whitelist-domain"});
+		chrome.contextMenus.create({"title": chrome.i18n.getMessage("blacklistdomain"), "contexts": ['action'], "id": "blacklist-domain"});
+		chrome.contextMenus.create({"title": chrome.i18n.getMessage("removelist"), "contexts": ['action'], "id": "remove-list"});
+	});
+}
+
+// Context menu click handler
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+	await initStorage(); // Ensure storage is loaded
+	if (tab.url.substring(0, 4) != 'http') return;
+
+	if (info.menuItemId === 'whitelist-domain') {
+		domainHandler(extractDomainFromURL(tab.url), 0);
+		if (localStorage["enable"] == "true") magician('false', tab.id);
+	} else if (info.menuItemId === 'blacklist-domain') {
+		domainHandler(extractDomainFromURL(tab.url), 1);
+		if (localStorage["enable"] == "true") magician('true', tab.id);
+	} else if (info.menuItemId === 'remove-list') {
+		domainHandler(extractDomainFromURL(tab.url), 2);
+		if (localStorage["enable"] == "true")  {
+			var flag = 'false';
+			if (localStorage['newPages'] == 'Cloak' || localStorage['global'] == 'true') flag = 'true';
+			magician(flag, tab.id);
+		}
+	}
+});
 
 // Called by clicking on the context menu item
 function newCloak(info, tab) {
 	// Enable cloaking (in case its been disabled) and open the link in a new tab
-	localStorage["enable"] = "true";
+	syncStorage("enable", "true");
 	// If it's an image, load the "src" attribute
 	if (info.mediaType) chrome.tabs.create({'url': info.srcUrl}, function(tab){ cloakedTabs.push(tab.windowId+"|"+tab.id);recursiveCloak('true', localStorage["global"], tab.id); });
 	// Else, it's a normal link, so load the linkUrl.
@@ -199,10 +242,26 @@ function newCloak(info, tab) {
 // Add context menu item that shows only if you right-click on links/images.
 function dpContext() {
 	if (localStorage["showContext"] == 'true' && !contextLoaded) {
-		chrome.contextMenus.create({"title": chrome.i18n.getMessage("opensafely"), "contexts": ['link', 'image'], "onclick": function(info, tab){newCloak(info, tab);}});
+		chrome.contextMenus.create({
+			"title": chrome.i18n.getMessage("opensafely"),
+			"contexts": ['link', 'image'],
+			"id": "open-safely"
+		}, () => {
+			// Ignore error if menu already exists
+			if (chrome.runtime.lastError) {
+				console.log('Menu already exists:', chrome.runtime.lastError.message);
+			}
+		});
 		contextLoaded = true;
 	}
 }
+
+// Context menu handler for links/images
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+	if (info.menuItemId === 'open-safely') {
+		newCloak(info, tab);
+	}
+});
 // ----- Main Functions
 function checkChrome(url) {
 	if (url.substring(0, 6) == 'chrome') return true;
@@ -212,7 +271,17 @@ function hotkeyChange() {
 	chrome.windows.getAll({"populate":true}, function(windows) {
 		windows.map(function(window) {
 			window.tabs.map(function(tab) {
-				if (!checkChrome(tab.url)) chrome.tabs.executeScript(tab.id, {code: 'hotkeySet("'+localStorage["enableToggle"]+'","'+localStorage["hotkey"]+'","'+localStorage["paranoidhotkey"]+'");', allFrames: true});
+				if (!checkChrome(tab.url)) {
+					chrome.scripting.executeScript({
+						target: { tabId: tab.id, allFrames: true },
+						func: (enableToggle, hotkey, paranoidhotkey) => {
+							if (typeof hotkeySet === 'function') {
+								hotkeySet(enableToggle, hotkey, paranoidhotkey);
+							}
+						},
+						args: [localStorage["enableToggle"], localStorage["hotkey"], localStorage["paranoidhotkey"]]
+					}).catch(() => {}); // Ignore errors for pages where scripts can't run
+				}
 			});
 		});
 	});
@@ -263,37 +332,70 @@ function recursiveCloak(enable, global, tabId) {
 }
 function magician(enable, tabId) {
 	if (enable == 'true') {
-		if (localStorage["disableFavicons"] == 'true' && localStorage["hidePageTitles"] == 'true')
-			chrome.tabs.executeScript(tabId, {code: 'init();faviconblank();replaceTitle("'+localStorage["pageTitleText"]+'");titleBind("'+localStorage["pageTitleText"]+'");', allFrames: true});
-		else if (localStorage["disableFavicons"] == 'true' && localStorage["hidePageTitles"] != 'true')
-			chrome.tabs.executeScript(tabId, {code: 'init();faviconblank();titleRestore();', allFrames: true});
-		else if (localStorage["disableFavicons"] != 'true' && localStorage["hidePageTitles"] == 'true')
-			chrome.tabs.executeScript(tabId, {code: 'init();faviconrestore();replaceTitle("'+localStorage["pageTitleText"]+'");titleBind("'+localStorage["pageTitleText"]+'");', allFrames: true});
-		else if (localStorage["disableFavicons"] != 'true' && localStorage["hidePageTitles"] != 'true')
-			chrome.tabs.executeScript(tabId, {code: 'init();faviconrestore();titleRestore();', allFrames: true});
-	} else chrome.tabs.executeScript(tabId, {code: "removeCss();", allFrames: true});
+		const disableFavicons = localStorage["disableFavicons"] == 'true';
+		const hidePageTitles = localStorage["hidePageTitles"] == 'true';
+		const pageTitleText = localStorage["pageTitleText"];
+
+		chrome.scripting.executeScript({
+			target: { tabId: tabId, allFrames: true },
+			func: (disableFavicons, hidePageTitles, pageTitleText) => {
+				// These functions are defined in dp.js content script
+				if (typeof init === 'function') init();
+
+				if (disableFavicons) {
+					if (typeof faviconblank === 'function') faviconblank();
+				} else {
+					if (typeof faviconrestore === 'function') faviconrestore();
+				}
+
+				if (hidePageTitles) {
+					if (typeof replaceTitle === 'function') replaceTitle(pageTitleText);
+					if (typeof titleBind === 'function') titleBind(pageTitleText);
+				} else {
+					if (typeof titleRestore === 'function') titleRestore();
+				}
+			},
+			args: [disableFavicons, hidePageTitles, pageTitleText]
+		}).catch(() => {}); // Ignore errors for restricted pages
+	} else {
+		chrome.scripting.executeScript({
+			target: { tabId: tabId, allFrames: true },
+			func: () => { if (typeof removeCss === 'function') removeCss(); }
+		}).catch(() => {});
+	}
+
 	if (localStorage["showIcon"] == 'true') {
-		if (enable == 'true') chrome.pageAction.setIcon({path: "img/addressicon/"+dpicon+".png", tabId: tabId});
-		else chrome.pageAction.setIcon({path: "img/addressicon/"+dpicon+"-disabled.png", tabId: tabId});
-		chrome.pageAction.setTitle({title: dptitle, tabId: tabId});
-		chrome.pageAction.show(tabId);
-	} else chrome.pageAction.hide(tabId);
+		try {
+			if (enable == 'true') {
+				chrome.action.setIcon({path: "img/addressicon/"+dpicon+".png", tabId: tabId}).catch(e => {
+					console.log('Icon error:', e);
+				});
+			} else {
+				chrome.action.setIcon({path: "img/addressicon/"+dpicon+"-disabled.png", tabId: tabId}).catch(e => {
+					console.log('Icon error:', e);
+				});
+			}
+			chrome.action.setTitle({title: dptitle, tabId: tabId});
+		} catch (e) {
+			console.log('Error setting icon:', e);
+		}
+	}
 }
 function dpHandle(tab) {
 	if (checkChrome(tab.url)) return;
 	if (localStorage["global"] == "true" && domainCheck(extractDomainFromURL(tab.url)) != 1) {
 		if (localStorage["enable"] == "true") {
 			recursiveCloak('false', 'true');
-			localStorage["enable"] = "false";
+			syncStorage("enable", "false");
 		} else {
 			recursiveCloak('true', 'true');
-			localStorage["enable"] = "true";
+			syncStorage("enable", "true");
 		}
 	} else {
 		var dpTabId = tab.windowId+"|"+tab.id;
 		var dpcloakindex = cloakedTabs.indexOf(dpTabId);
 		var dpuncloakindex = uncloakedTabs.indexOf(dpTabId);
-		localStorage["enable"] = "true";
+		syncStorage("enable", "true");
 		if (dpcloakindex != -1) {
 			magician('false', tab.id);
 			if (dpuncloakindex == -1) uncloakedTabs.push(dpTabId);
@@ -306,16 +408,25 @@ function dpHandle(tab) {
 	}
 }
 function setDPIcon() {
-	dpicon = localStorage["iconType"];
-	dptitle = localStorage["iconTitle"];
+	dpicon = localStorage["iconType"] || "coffee";
+	dptitle = localStorage["iconTitle"] || "Decreased Productivity";
 	chrome.windows.getAll({"populate":true}, function(windows) {
 		windows.map(function(window) {
 			window.tabs.map(function(tab) {
-				if (cloakedTabs.indexOf(tab.windowId+"|"+tab.id) != -1) chrome.pageAction.setIcon({path: "img/addressicon/"+dpicon+".png", tabId: tab.id});
-				else chrome.pageAction.setIcon({path: "img/addressicon/"+dpicon+"-disabled.png", tabId: tab.id});
-				chrome.pageAction.setTitle({title: dptitle, tabId: tab.id});
-				if (localStorage["showIcon"] == 'true') chrome.pageAction.show(tab.id);
-				else chrome.pageAction.hide(tab.id);
+				try {
+					if (cloakedTabs.indexOf(tab.windowId+"|"+tab.id) != -1) {
+						chrome.action.setIcon({path: "img/addressicon/"+dpicon+".png", tabId: tab.id}).catch(e => {
+							console.log('Icon error for tab', tab.id, e);
+						});
+					} else {
+						chrome.action.setIcon({path: "img/addressicon/"+dpicon+"-disabled.png", tabId: tab.id}).catch(e => {
+							console.log('Icon error for tab', tab.id, e);
+						});
+					}
+					chrome.action.setTitle({title: dptitle, tabId: tab.id});
+				} catch (e) {
+					console.log('Error setting icon for tab', tab.id, e);
+				}
 			});
 		});
 	});
@@ -331,16 +442,22 @@ chrome.tabs.onUpdated.addListener(function(tabid, changeinfo, tab) {
 		var dpcloakindex = cloakedTabs.indexOf(dpTabId);
 		var enable = enabled(tab, dpcloakindex);
 		if (localStorage["showIcon"] == "true") {
-			if (enable == "true") chrome.pageAction.setIcon({path: "img/addressicon/"+dpicon+".png", tabId: tabid});
-			else chrome.pageAction.setIcon({path: "img/addressicon/"+dpicon+"-disabled.png", tabId: tabid});
-			chrome.pageAction.setTitle({title: dptitle, tabId: tabid});
-			chrome.pageAction.show(tabid);
-		} else chrome.pageAction.hide(tabid);
+			try {
+				if (enable == "true") {
+					chrome.action.setIcon({path: "img/addressicon/"+dpicon+".png", tabId: tabid}).catch(() => {});
+				} else {
+					chrome.action.setIcon({path: "img/addressicon/"+dpicon+"-disabled.png", tabId: tabid}).catch(() => {});
+				}
+				chrome.action.setTitle({title: dptitle, tabId: tabid});
+			} catch (e) {
+				console.log('Error setting icon on tab update:', e);
+			}
+		}
 		if (checkChrome(tab.url)) return;
 		var dpuncloakindex = uncloakedTabs.indexOf(dpTabId);
 		if (enable == "true") {
 			magician('true', tabid);
-			if (localStorage["global"] == "false" && localStorage["enable"] == "false") localStorage["enable"] = "true";
+			if (localStorage["global"] == "false" && localStorage["enable"] == "false") syncStorage("enable", "true");
 			if (dpcloakindex == -1) cloakedTabs.push(dpTabId);
 			if (dpuncloakindex != -1) uncloakedTabs.splice(dpuncloakindex, 1);
 		} else {
@@ -389,8 +506,8 @@ var requestDispatchTable = {
 	},
 	"toggle": function(request, sender, sendResponse) {
 		if (localStorage["savedsfwmode"] != "") {
-			localStorage["sfwmode"] = localStorage["savedsfwmode"];
-			localStorage["savedsfwmode"] = "";
+			syncStorage("sfwmode", localStorage["savedsfwmode"]);
+			syncStorage("savedsfwmode", "");
 			if (localStorage["global"] == "true") recursiveCloak('true', 'true');
 			else {
 				magician('true', sender.tab.id);
@@ -399,15 +516,15 @@ var requestDispatchTable = {
 				if (dpuncloakindex != -1) uncloakedTabs.splice(dpuncloakindex, 1);
 				if (cloakedTabs.indexOf(dpTabId) == -1) cloakedTabs.push(dpTabId);
 			}
-			localStorage["enable"] = "true";
+			syncStorage("enable", "true");
 		} else {
 			dpHandle(sender.tab);
 		}
 	},
 	"toggleparanoid": function(request, sender, sendResponse) {
 		if (localStorage["savedsfwmode"] == "") {
-			localStorage["savedsfwmode"] = localStorage["sfwmode"];
-			localStorage["sfwmode"] = "Paranoid";
+			syncStorage("savedsfwmode", localStorage["sfwmode"]);
+			syncStorage("sfwmode", "Paranoid");
 			if (localStorage["global"] == "true") recursiveCloak('true', 'true');
 			else {
 				magician('true', sender.tab.id);
@@ -416,10 +533,10 @@ var requestDispatchTable = {
 				if (dpuncloakindex != -1) uncloakedTabs.splice(dpuncloakindex, 1);
 				if (cloakedTabs.indexOf(dpTabId) == -1) cloakedTabs.push(dpTabId);
 			}
-			localStorage["enable"] = "true";
+			syncStorage("enable", "true");
 		} else {
-			localStorage["sfwmode"] = localStorage["savedsfwmode"];
-			localStorage["savedsfwmode"] = "";
+			syncStorage("sfwmode", localStorage["savedsfwmode"]);
+			syncStorage("savedsfwmode", "");
 			dpHandle(sender.tab);
 		}
 	},
@@ -435,23 +552,65 @@ var requestDispatchTable = {
 	}
 }
 chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
+	// Handle options page messages
+	if (request.action) {
+		switch(request.action) {
+			case 'setDPIcon':
+				setDPIcon();
+				sendResponse({success: true});
+				break;
+			case 'optionsSaveTrigger':
+				optionsSaveTrigger(request.data.prevglob, request.data.newglob);
+				sendResponse({success: true});
+				break;
+			case 'hotkeyChange':
+				hotkeyChange();
+				sendResponse({success: true});
+				break;
+			case 'domainHandler':
+				domainHandler(request.data.domain, request.data.action);
+				sendResponse({success: true});
+				break;
+			case 'initLists':
+				initLists();
+				sendResponse({success: true});
+				break;
+		}
+		return true;
+	}
+
+	// Handle content script messages
 	if (request.reqtype in requestDispatchTable) requestDispatchTable[request.reqtype](request, sender, sendResponse);
 	else sendResponse({});
 });
-// ----- If page action icon is clicked, either enable or disable the cloak
-chrome.pageAction.onClicked.addListener(function(tab) {
+// ----- If action icon is clicked, either enable or disable the cloak
+chrome.action.onClicked.addListener(async function(tab) {
+	await initStorage(); // Ensure storage is loaded
 	dpHandle(tab);
 });
-// Execute
-setDefaultOptions();
-// save blacklist and whitelist in global variable for faster lookups
-initLists();
-setDPIcon();
-dpContext();
-if ((!optionExists("version") || localStorage["version"] != version) && localStorage["showUpdateNotifications"] == 'true') {
-	//chrome.tabs.create({ url: chrome.extension.getURL('updated.html'), selected: false }); - minor update so don't show update page
-	localStorage["version"] = version;
-}
+
+// Initialize extension on install/startup
+chrome.runtime.onInstalled.addListener(async () => {
+	await initStorage();
+	setDefaultOptions();
+	initLists();
+	setupContextMenus();
+	setDPIcon();
+	dpContext();
+
+	if ((!optionExists("version") || localStorage["version"] != version) && localStorage["showUpdateNotifications"] == 'true') {
+		syncStorage("version", version);
+	}
+});
+
+// Initialize on startup
+chrome.runtime.onStartup.addListener(async () => {
+	await initStorage();
+	initLists();
+	setupContextMenus();
+	setDPIcon();
+	dpContext();
+});
 chrome.runtime.onUpdateAvailable.addListener(function (details) {
 	// an update is available, but wait until user restarts their browser as to not disrupt their current session and cloaked tabs.
 });
