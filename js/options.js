@@ -1,13 +1,16 @@
 // (c) Andrew
 // Icon by dunedhel: http://dunedhel.deviantart.com/
 // Supporting functions by AdThwart - T. Joseph
-var version = (function () {
-	var xhr = new XMLHttpRequest();
-	xhr.open('GET', chrome.extension.getURL('manifest.json'), false);
-	xhr.send(null);
-	return JSON.parse(xhr.responseText).version;
-}());
-var bkg = chrome.extension.getBackgroundPage();
+var version = chrome.runtime.getManifest().version;
+
+// Helper function to send messages to background script
+function sendToBackground(action, data) {
+	return new Promise((resolve) => {
+		chrome.runtime.sendMessage({ action: action, data: data }, (response) => {
+			resolve(response);
+		});
+	});
+}
 var error = false;
 var oldglobalstate = false;
 var settingnames = [];
@@ -327,7 +330,7 @@ function saveOptions() {
 	saveElement("fontsize");
 	if ($('#showIcon').is(':checked')) {
 		$(".discreeticonrow").show();
-		bkg.setDPIcon();
+		sendToBackground('setDPIcon');
 	} else $(".discreeticonrow").hide();
 	if (isValidColor($('#s_text').val()) && isValidColor($('#s_bg').val()) && isValidColor($('#s_table').val()) && isValidColor($('#s_link').val())) {
 		saveElement("s_text");
@@ -341,8 +344,8 @@ function saveOptions() {
 	saveElement("customcss");
 	updateExport();
 	// Apply new settings
-	bkg.optionsSaveTrigger(oldglobalstate, localStorage["global"]);
-	bkg.hotkeyChange();
+	sendToBackground('optionsSaveTrigger', { prevglob: oldglobalstate, newglob: localStorage["global"] });
+	sendToBackground('hotkeyChange');
 	oldglobalstate = localStorage["global"];
 	// Remove any existing styling
 	if (!error) notification(chrome.i18n.getMessage("saved"));
@@ -491,7 +494,7 @@ function addList(type) {
 	if (!domain.match(/^(?:[\-\w\*\?]+(\.[\-\w\*\?]+)*|((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[0-9]{1,2})\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[0-9]{1,2})|\[[A-Fa-f0-9:.]+\])?$/g)) {
 		$('#listMsg').html(chrome.i18n.getMessage("invaliddomain")).stop().fadeIn("slow").delay(2000).fadeOut("slow");
 	} else {
-		bkg.domainHandler(domain, type);
+		sendToBackground('domainHandler', { domain: domain, action: type });
 		$('#url').val('');
 		$('#listMsg').html([chrome.i18n.getMessage("whitelisted"),chrome.i18n.getMessage("blacklisted")][type]+' '+domain+'.').stop().fadeIn("slow").delay(2000).fadeOut("slow");
 		listUpdate();
@@ -500,7 +503,7 @@ function addList(type) {
 	return false;
 }
 function domainRemover(domain) {
-	bkg.domainHandler(domain,2);
+	sendToBackground('domainHandler', { domain: domain, action: 2 });
 	listUpdate();
 	return false;
 }
@@ -524,7 +527,7 @@ function listUpdate() {
 	$('#blacklist').html(blacklistCompiled);
 	$(".domainRemover").unbind('click');
 	$(".domainRemover").click(function() { domainRemover($(this).attr('rel'));});
-	bkg.initLists();
+	sendToBackground('initLists');
 	updateExport();
 }
 function listclear(type) {
